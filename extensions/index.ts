@@ -718,16 +718,19 @@ async function pasteClipboardChange(ctx: PiRuntimeContext, generation: number): 
   state.inFlightGeneration = generation;
   try {
     const snapshot = await readClipboardSnapshot();
-    const text = snapshot?.text;
     if (!isCurrentSession(ctx, generation)) return;
-    if (text === undefined || text === state.lastClipboard) return;
-
-    state.lastClipboard = text;
+    // Report a failed read before the same-text comparison: a missing snapshot
+    // carries no text, so comparing first would hide every read failure behind
+    // a healthy-looking status from the last successful paste.
     if (!snapshot) {
       state.lastPasteSummary = "clipboard read failed";
       setStatus(ctx, generation);
       return;
     }
+
+    const text = snapshot.text;
+    if (text === undefined || text === state.lastClipboard) return;
+    state.lastClipboard = text;
     if (!shouldAcceptClipboardSource(snapshot)) {
       state.lastPasteSummary = `blocked ${clipboardOwnerSummary(snapshot)}`;
       setStatus(ctx, generation);
