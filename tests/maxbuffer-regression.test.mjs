@@ -305,6 +305,154 @@ test("regression: an empty clipboard keeps the silent baseline instead of a read
   }
 });
 
+test("regression: a successful read clears the read-failure status without re-pasting", async () => {
+  const originalExecFile = childProcess.execFile;
+  const originalWrite = process.stdout.write;
+  const originalTemp = new Map(["TMP", "TEMP", "TMPDIR"].map((key) => [key, process.env[key]]));
+  const originalEnv = new Map(
+    ["PI_SUPERWHISPER_PASTE", "PI_SUPERWHISPER_PASTE_SOURCE", "PI_SUPERWHISPER_PASTE_INTERVAL_MS"].map(
+      (key) => [key, process.env[key]],
+    ),
+  );
+  const tempModules = [];
+  const tempRoot = await mkdtemp(join(tmpdir(), "pi-superwhisper-paste-recover-json"));
+  const harness = createClipboardHarness();
+  const readError = new Error("clipboard read failed: PowerShell timed out");
+  // `baseline` seeds startPolling, `paste` proves a healthy paste, `fail` makes
+  // reads fail, `same`/`empty` are the recovery shapes that must retract the
+  // failure summary, and `fresh` proves later dictation still lands once.
+  let phase = "baseline";
+  let sessionStarted = false;
+
+  const respond = () => {
+    if (phase === "fail") return { error: readError };
+    if (phase === "paste" || phase === "same") return { stdout: clipboardResult("seeded dictation") };
+    if (phase === "empty") return { stdout: clipboardResult(null) };
+    if (phase === "fresh") return { stdout: clipboardResult("dictated after recovery") };
+    return { stdout: clipboardResult("startup baseline") };
+  };
+
+  const execFileMock = (_file, _args, _options, callback) => {
+    const next = respond();
+    queueMicrotask(() => {
+      if (next.error) callback(next.error);
+      else callback(null, next.stdout, "");
+    });
+    return { kill() {} };
+  };
+  execFileMock[promisify.custom] = (_file, _args, _options) =>
+    new Promise((resolve, reject) => {
+      execFileMock(_file, _args, _options, (error, stdout, stderr) => {
+        if (error) reject(error);
+        else resolve({ stdout, stderr });
+      });
+    });
+
+  childProcess.execFile = execFileMock;
+  syncBuiltinESMExports();
+  // Swallow only the extension's terminal escape writes. The node:test runner
+  // reports through this stream, and dropping its frames can hang the run.
+  process.stdout.write = (chunk, ...rest) =>
+    typeof chunk === "string" && chunk.startsWith("\u001b") ? true : originalWrite.call(process.stdout, chunk, ...rest);
+  process.env.PI_SUPERWHISPER_PASTE = "on";
+  // These cases assert clipboard behaviour specifically, so pin the source
+  // rather than letting `auto` prefer the recordings path on this machine.
+  process.env.PI_SUPERWHISPER_PASTE_SOURCE = "clipboard";
+  process.env.PI_SUPERWHISPER_PASTE_INTERVAL_MS = "20";
+  process.env.TMP = tempRoot;
+  process.env.TEMP = tempRoot;
+  process.env.TMPDIR = tempRoot;
+
+  /** Every read since `from` polled until a status without the failure appears. */
+  const waitForHealthyStatus = async (message) => {
+    await waitFor(
+      () => !String(harness.lastStatus() ?? "").includes("clipboard read failed"),
+      message,
+    );
+    return harness.lastStatus();
+  };
+
+  try {
+    const imported = await importExtensionFromTypeScript();
+    tempModules.push(imported);
+    imported.module.default(harness.pi);
+
+    await assert.doesNotReject(
+      harness.handler("session_start")({}, harness.ctx),
+      "a missing clipboard snapshot must not abort Pi session startup",
+    );
+    sessionStarted = true;
+
+    phase = "paste";
+    await waitFor(() => harness.pasted.length === 1, "expected a paste before the failing read");
+    assert.deepEqual(harness.pasted, ["seeded dictation"]);
+
+    // A failed read is still reported before the recovery shapes below.
+    phase = "fail";
+    await waitFor(
+      () => String(harness.lastStatus() ?? "").includes("clipboard read failed"),
+      "a failed clipboard read must be reported in the status bar",
+    );
+
+    // The same text arriving after a failure must clear the failure summary
+    // without pasting again: the duplicate-text guard stays intact.
+    phase = "same";
+    const sameTextStatus = await waitForHealthyStatus(
+      "a successful read returning the previous text must clear the read-failure status",
+    );
+    assert.ok(
+      sameTextStatus.includes("clipboard active"),
+      `expected a healthy active status after recovery: ${sameTextStatus}`,
+    );
+    assert.deepEqual(harness.pasted, ["seeded dictation"], "recovery must not re-paste the same text");
+
+    // An empty clipboard after a failure is a successful read too: silent.
+    phase = "fail";
+    await waitFor(
+      () => String(harness.lastStatus() ?? "").includes("clipboard read failed"),
+      "a second failed read must be reported again",
+    );
+    phase = "empty";
+    const emptyStatus = await waitForHealthyStatus(
+      "an empty clipboard after a failure must clear the read-failure status",
+    );
+    assert.deepEqual(harness.pasted, ["seeded dictation"], "an empty clipboard must not paste anything");
+    assert.ok(
+      !String(emptyStatus).includes("clipboard read failed"),
+      `an empty clipboard must not keep the failure summary: ${emptyStatus}`,
+    );
+
+    // Polling still pastes genuinely new text exactly once after recovery.
+    phase = "fresh";
+    await waitFor(
+      () => harness.pasted.length === 2,
+      "the bridge must paste new text after recovery",
+    );
+    assert.deepEqual(harness.pasted, ["seeded dictation", "dictated after recovery"]);
+  } finally {
+    try {
+      if (sessionStarted) await harness.handler("session_shutdown")();
+    } finally {
+      childProcess.execFile = originalExecFile;
+      syncBuiltinESMExports();
+      process.stdout.write = originalWrite;
+
+      for (const [key, value] of originalEnv) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+
+      for (const [key, value] of originalTemp) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+
+      await Promise.all(tempModules.map(({ cleanup }) => cleanup()));
+      await rm(tempRoot, { recursive: true, force: true });
+    }
+  }
+});
+
 test("regression: oversized clipboard stdout does not break session_start", async () => {
   const originalExecFile = childProcess.execFile;
   const originalWrite = process.stdout.write;
