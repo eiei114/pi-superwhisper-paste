@@ -11,6 +11,8 @@ const execFileAsync = promisify(execFile);
 const EXTENSION_VERSION = "0.2.2";
 
 const STATUS_KEY = "superwhisper-paste";
+/** Paste summary shown while clipboard reads keep failing. */
+const READ_FAILURE_SUMMARY = "clipboard read failed";
 const DEFAULT_SOURCE = "clipboard";
 const DEFAULT_INTERVAL_MS = 800;
 const MAX_TIMER_DELAY_MS = 2_147_483_647;
@@ -718,16 +720,26 @@ async function pasteClipboardChange(ctx: PiRuntimeContext, generation: number): 
   state.inFlightGeneration = generation;
   try {
     const snapshot = await readClipboardSnapshot();
-    const text = snapshot?.text;
     if (!isCurrentSession(ctx, generation)) return;
-    if (text === undefined || text === state.lastClipboard) return;
-
-    state.lastClipboard = text;
+    // Report a failed read before the same-text comparison: a missing snapshot
+    // carries no text, so comparing first would hide every read failure behind
+    // a healthy-looking status from the last successful paste.
     if (!snapshot) {
-      state.lastPasteSummary = "clipboard read failed";
+      state.lastPasteSummary = READ_FAILURE_SUMMARY;
       setStatus(ctx, generation);
       return;
     }
+
+    const text = snapshot.text;
+    // A successful read (an empty clipboard included) means reads are working
+    // again, so retract the stale read-failure summary before the same-text
+    // return below, which would otherwise keep showing it while polling is fine.
+    if (state.lastPasteSummary === READ_FAILURE_SUMMARY) {
+      state.lastPasteSummary = undefined;
+      setStatus(ctx, generation);
+    }
+    if (text === undefined || text === state.lastClipboard) return;
+    state.lastClipboard = text;
     if (!shouldAcceptClipboardSource(snapshot)) {
       state.lastPasteSummary = `blocked ${clipboardOwnerSummary(snapshot)}`;
       setStatus(ctx, generation);

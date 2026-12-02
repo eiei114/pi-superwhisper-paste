@@ -8,6 +8,7 @@ This project follows semantic versioning.
 
 ### Fixed
 
+- Report `clipboard read failed` in the Pi status line when the PowerShell clipboard read fails, instead of keeping the last successful paste summary; an empty clipboard still stays silent, and a later successful read (same or empty text) clears the failure summary without re-pasting.
 - Fall back to the default 800 ms clipboard polling interval when the configured delay is outside Node's timer range, instead of polling every 1 ms.
 
 ## [0.2.2] - 2026-11-17
