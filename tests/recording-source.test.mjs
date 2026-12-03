@@ -141,6 +141,81 @@ test("readRecordingResult truncates to maxChars", async () => {
   }
 });
 
+test("readRecordingResult keeps an emoji that ends exactly at the maxChars cut", async () => {
+  const { module, cleanup } = await loadRecordingSource();
+  const rec = await makeRecordingsDir();
+  try {
+    await rec.addRecording("1793612905", { result: "ab😀cd" });
+    const out = module.readRecordingResult(rec.dir, "1793612905", 4);
+    assert.deepEqual(out, { text: "ab😀" });
+    assert.equal(out.text.length, 4);
+    assert.equal(out.text.codePointAt(2), 0x1f600);
+  } finally {
+    await rec.cleanup();
+    await cleanup();
+  }
+});
+
+test("readRecordingResult drops an emoji that straddles the maxChars cut", async () => {
+  const { module, cleanup } = await loadRecordingSource();
+  const rec = await makeRecordingsDir();
+  try {
+    await rec.addRecording("1793612906", { result: "abc😀de" });
+    const out = module.readRecordingResult(rec.dir, "1793612906", 4);
+    assert.deepEqual(out, { text: "abc" });
+    assert.ok(!/[\uD800-\uDBFF]/.test(out.text), "no unpaired high surrogate");
+    assert.ok(!out.text.includes("\uFFFD"));
+  } finally {
+    await rec.cleanup();
+    await cleanup();
+  }
+});
+
+test("readRecordingResult truncation round-trips code points without U+FFFD", async () => {
+  const { module, cleanup } = await loadRecordingSource();
+  const rec = await makeRecordingsDir();
+  try {
+    const cases = [
+      // Emoji ends exactly on the cut.
+      { id: "1793612907", result: "ab😀cd", maxChars: 4 },
+      // Emoji straddles the cut and is dropped whole.
+      { id: "1793612908", result: "abc😀de", maxChars: 4 },
+      // Astral characters before the cut are kept whole.
+      { id: "1793612909", result: "a😀b🚀c", maxChars: 4 },
+      // Not even one astral character fits, so the text truncates to empty.
+      { id: "1793612910", result: "😀x", maxChars: 1 },
+    ];
+    for (const item of cases) {
+      await rec.addRecording(item.id, { result: item.result });
+    }
+
+    for (const item of cases) {
+      const { text } = module.readRecordingResult(rec.dir, item.id, item.maxChars);
+      assert.ok(text.length <= item.maxChars, `${item.id} stays within maxChars`);
+      assert.ok(!text.includes("\uFFFD"), `${item.id} has no replacement character`);
+      assert.ok(
+        !/(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(text),
+        `${item.id} has no lone low surrogate`,
+      );
+      assert.ok(
+        !/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/.test(text),
+        `${item.id} has no lone high surrogate`,
+      );
+
+      const codePoints = [];
+      for (let i = 0; i < text.length; ) {
+        const codePoint = text.codePointAt(i);
+        codePoints.push(codePoint);
+        i += codePoint > 0xffff ? 2 : 1;
+      }
+      assert.equal(String.fromCodePoint(...codePoints), text, `${item.id} round-trips`);
+    }
+  } finally {
+    await rec.cleanup();
+    await cleanup();
+  }
+});
+
 test("source delivers a new recording once even below a stray numeric file's ID", async () => {
   const { module, cleanup } = await loadRecordingSource();
   const rec = await makeRecordingsDir();
