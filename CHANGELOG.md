@@ -4,10 +4,11 @@ All notable changes to this project will be documented in this file.
 
 This project follows semantic versioning.
 
-## [Unreleased]
+## [0.2.3] - 2026-12-03
 
 ### Fixed
 
+- End a truncated recording transcription on a code-point boundary. A transcription longer than `PI_SUPERWHISPER_PASTE_MAX_CHARS` that was cut between the two halves of an emoji no longer pastes a lone surrogate, so the character arrives intact (or is dropped whole) instead of showing a replacement character mid-dictation.
 - Report `clipboard read failed` in the Pi status line when the PowerShell clipboard read fails, instead of keeping the last successful paste summary; an empty clipboard still stays silent, and a later successful read (same or empty text) clears the failure summary without re-pasting.
 - Fall back to the default 800 ms clipboard polling interval when the configured delay is outside Node's timer range, instead of polling every 1 ms.
 

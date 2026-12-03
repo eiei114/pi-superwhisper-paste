@@ -82,6 +82,24 @@ export function highWaterMark(dir: string): number {
 }
 
 /**
+ * Index to cut `text` at so the slice stays within `maxChars` code units and
+ * never separates a surrogate pair.
+ *
+ * A raw `slice(0, maxChars)` that lands between the high and low half of an
+ * emoji leaves an unpaired high surrogate, which reaches the editor as a
+ * replacement character in the middle of the dictation. When the last kept
+ * code unit is a high surrogate, the whole astral character is dropped.
+ */
+function truncationEnd(text: string, maxChars: number): number {
+  let end = Math.max(0, Math.min(maxChars, text.length));
+  if (end < text.length && end > 0) {
+    const last = text.charCodeAt(end - 1);
+    if (last >= 0xd800 && last <= 0xdbff) end -= 1;
+  }
+  return end;
+}
+
+/**
  * Reads the transcription out of one recording's meta.json.
  *
  * A half-written file is normal: Superwhisper writes it in place, so a parse
@@ -115,7 +133,9 @@ export function readRecordingResult(
   const meta: RecordingMeta = parsed;
   const result = typeof meta.result === "string" ? meta.result.trim() : "";
   if (result.length === 0) return { pending: true };
-  if (result.length > maxChars) return { text: result.slice(0, maxChars) };
+  if (result.length > maxChars) {
+    return { text: result.slice(0, truncationEnd(result, maxChars)) };
+  }
   return { text: result };
 }
 
