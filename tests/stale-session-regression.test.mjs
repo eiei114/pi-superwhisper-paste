@@ -9,6 +9,7 @@ import test from "node:test";
 import { promisify } from "node:util";
 
 import { loadExtensionModule } from "./helpers/load-extension.mjs";
+import { isPowerShellProbeArgs } from "./helpers/powershell-probe.mjs";
 
 const extensionUrl = new URL("../extensions/index.ts", import.meta.url);
 
@@ -195,32 +196,25 @@ test("regression: current session UI access reads the editor before pasting", as
   const clipboardSnapshots = ["clipboard baseline", "clipboard baseline", "dictated text"];
   let clipboardReadCount = 0;
 
-  const execFileMock = (_file, _args, _options, callback) => {
+  const snapshotJson = () => {
     const text = clipboardSnapshots[Math.min(clipboardReadCount++, clipboardSnapshots.length - 1)];
-    queueMicrotask(() =>
-      callback(
-        null,
-        JSON.stringify({
-          text,
-          ownerProcessName: "Superwhisper",
-          ownerProcessPath: "C:\\Program Files\\Superwhisper\\Superwhisper.exe",
-        }),
-        "",
-      ),
-    );
+    return JSON.stringify({
+      text,
+      ownerProcessName: "Superwhisper",
+      ownerProcessPath: "C:\\Program Files\\Superwhisper\\Superwhisper.exe",
+    });
+  };
+  const execFileMock = (_file, args, _options, callback) => {
+    // The capability probe is not a clipboard read, so it must not consume a
+    // slot of this test's snapshot sequence.
+    const stdout = isPowerShellProbeArgs(args) ? "" : snapshotJson();
+    queueMicrotask(() => callback(null, stdout, ""));
     return { kill() {} };
   };
-  execFileMock[promisify.custom] = async () => {
-    const text = clipboardSnapshots[Math.min(clipboardReadCount++, clipboardSnapshots.length - 1)];
-    return {
-      stdout: JSON.stringify({
-        text,
-        ownerProcessName: "Superwhisper",
-        ownerProcessPath: "C:\\Program Files\\Superwhisper\\Superwhisper.exe",
-      }),
-      stderr: "",
-    };
-  };
+  execFileMock[promisify.custom] = async (_file, args) => ({
+    stdout: isPowerShellProbeArgs(args) ? "" : snapshotJson(),
+    stderr: "",
+  });
 
   childProcess.execFile = execFileMock;
   syncBuiltinESMExports();

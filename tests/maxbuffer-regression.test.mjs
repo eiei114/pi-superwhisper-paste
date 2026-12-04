@@ -9,6 +9,7 @@ import test from "node:test";
 import { promisify } from "node:util";
 
 import { loadExtensionModule } from "./helpers/load-extension.mjs";
+import { isPowerShellProbeArgs } from "./helpers/powershell-probe.mjs";
 
 const extensionUrl = new URL("../extensions/index.ts", import.meta.url);
 
@@ -550,11 +551,20 @@ test("regression: malformed clipboard JSON does not stop startup or later pollin
       ownerProcessPath: "C:\\Program Files\\Superwhisper\\Superwhisper.exe",
     });
   };
-  const execFileMock = (_file, _args, _options, callback) => {
+  const execFileMock = (_file, args, _options, callback) => {
+    // The capability probe is not a clipboard read, so it must not consume a
+    // slot of this test's read sequence.
+    if (isPowerShellProbeArgs(args)) {
+      queueMicrotask(() => callback(null, "", ""));
+      return { kill() {} };
+    }
     queueMicrotask(() => callback(null, stdoutForRead(), ""));
     return { kill() {} };
   };
-  execFileMock[promisify.custom] = async () => ({ stdout: stdoutForRead(), stderr: "" });
+  execFileMock[promisify.custom] = async (_file, args) =>
+    isPowerShellProbeArgs(args)
+      ? { stdout: "", stderr: "" }
+      : { stdout: stdoutForRead(), stderr: "" };
 
   childProcess.execFile = execFileMock;
   syncBuiltinESMExports();
@@ -671,7 +681,9 @@ async function withClipboardBoundaryRead({ maxChars, responses, body }) {
   };
 
   const execFileMock = (_file, args, options, callback) => {
-    const stdout = respond(_file, args, options);
+    // The capability probe answers before any clipboard read; it must not
+    // consume one response from this test's sequence.
+    const stdout = isPowerShellProbeArgs(args) ? "" : respond(_file, args, options);
     queueMicrotask(() => callback(null, stdout, ""));
     return { kill() {} };
   };

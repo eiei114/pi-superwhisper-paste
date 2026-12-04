@@ -12,11 +12,21 @@ import {
 import type { RecordingSource } from "./recording-source.ts";
 
 const execFileAsync = promisify(execFile);
-const EXTENSION_VERSION = "0.2.4";
+const EXTENSION_VERSION = "0.2.5";
 
 const STATUS_KEY = "superwhisper-paste";
 /** Paste summary shown while clipboard reads keep failing. */
 const READ_FAILURE_SUMMARY = "clipboard read failed";
+/**
+ * Summary shown instead of a focus/source claim when the host cannot run the
+ * clipboard probe at all.
+ */
+const NEEDS_POWERSHELL_SUMMARY = "clipboard needs Windows PowerShell";
+/** One-off availability probe; a throwaway PowerShell process, not a read. */
+const POWERSHELL_PROBE_COMMAND = "exit 0";
+const POWERSHELL_PROBE_TIMEOUT_MS = 4_000;
+const NOT_SUPPORTED_NOTIFY =
+  "Superwhisper paste bridge: clipboard needs Windows PowerShell (powershell.exe); polling not started";
 const DEFAULT_SOURCE = "clipboard";
 const DEFAULT_INTERVAL_MS = 800;
 const MAX_TIMER_DELAY_MS = 2_147_483_647;
@@ -91,6 +101,15 @@ type ClipboardSnapshot = {
   ownerProcessPath?: string;
 };
 
+/**
+ * Whether this host can read the clipboard at all.
+ *
+ * The clipboard path shells out to `powershell.exe`, so a host without it —
+ * macOS, Linux, or a Windows image that only ships PowerShell 7 — cannot ever
+ * succeed, however often the poll retries.
+ */
+type ClipboardCapability = { supported: boolean; reason?: string };
+
 type PiEditorUi = {
   setStatus(key: string, value: string | undefined): void;
   notify(message: string, level?: "info" | "warning" | "error" | "success"): void;
@@ -126,11 +145,19 @@ type BridgeState = {
   lastPasted?: string;
   lastPasteSummary?: string;
   activeTabCache?: { ok: boolean; checkedAt: number };
+  /** Cached PowerShell availability verdict for the current session. */
+  capability?: ClipboardCapability;
   recordingSource?: RecordingSource;
   recordingGeneration?: number;
   /** Serializes recording deliveries so two pastes cannot interleave. */
   recordingDelivery?: Promise<void>;
 };
+
+/**
+ * Resolves whether `powershell.exe` is usable. Injectable so tests can decide
+ * the verdict without depending on the host platform.
+ */
+let clipboardProbe: () => Promise<ClipboardCapability> = probeWindowsPowerShell;
 
 let cachedOwnerDenylistEnv: string | undefined;
 let cachedOwnerDenylist: readonly string[] | undefined;
@@ -259,8 +286,14 @@ function ownerDenylist(): readonly string[] {
 /** Status bar label for the paste bridge. */
 function statusText(): string | undefined {
   if (state.mode === "off") return undefined;
-  const focusText = state.terminalFocused ? "active" : "standby";
   const sourceText = activeSource();
+  // An unsupported clipboard host must not claim focus/active state: there is
+  // no polling, so nothing can arrive and nothing has been withheld. The
+  // recording source is unaffected, so the guard is scoped to the clipboard.
+  if (sourceText === "clipboard" && state.capability?.supported === false) {
+    return `SW paste v${EXTENSION_VERSION}: ${NEEDS_POWERSHELL_SUMMARY}`;
+  }
+  const focusText = state.terminalFocused ? "active" : "standby";
   return state.lastPasteSummary
     ? `SW paste v${EXTENSION_VERSION}: ${sourceText} ${focusText} (${state.lastPasteSummary})`
     : `SW paste v${EXTENSION_VERSION}: ${sourceText} ${focusText}`;
@@ -401,8 +434,82 @@ async function herdrFocusVerdict(): Promise<boolean | undefined> {
 }
 
 /**
- * Decides whether this session may receive a transcription right now.
+ * Writes one clipboard-path diagnostic through `process.emitWarning`.
  *
+ * Never stdout/stderr: Pi owns the terminal and raw text there shreds the TUI.
+ * Silent unless `PI_SUPERWHISPER_PASTE_DEBUG` is set, like the recording path.
+ */
+function bridgeLog(level: "debug" | "info" | "warn" | "error", message: string): void {
+  if (!process.env.PI_SUPERWHISPER_PASTE_DEBUG) return;
+  try {
+    process.emitWarning(`[superwhisper-paste] ${level}: ${message}`);
+  } catch {
+    // Diagnostics are best-effort.
+  }
+}
+
+/** Short human-readable cause for a failed probe (never a stack trace). */
+function describeProbeError(error: unknown): string {
+  if (error && typeof error === "object") {
+    const record = error as { code?: unknown; message?: unknown };
+    const code = typeof record.code === "string" ? record.code : undefined;
+    const message = typeof record.message === "string" ? record.message : undefined;
+    if (code && message) return `${code}: ${message.split("\n")[0]}`;
+    if (code) return code;
+    if (message) return message.split("\n")[0] ?? message;
+  }
+  return String(error);
+}
+
+/**
+ * Probes `powershell.exe` once by running a no-op command.
+ *
+ * Executing the binary is the only honest check: resolving a path would accept
+ * a PowerShell that cannot start, and checking `process.platform` alone would
+ * accept a Windows host whose PowerShell is missing or shadowed in `PATH`.
+ */
+async function probeWindowsPowerShell(): Promise<ClipboardCapability> {
+  try {
+    const result = await execFileAsync(
+      "powershell.exe",
+      ["-NoProfile", "-Command", POWERSHELL_PROBE_COMMAND],
+      {
+        encoding: "utf8",
+        timeout: POWERSHELL_PROBE_TIMEOUT_MS,
+        windowsHide: true,
+      },
+    );
+
+    const stdout = typeof result.stdout === "string" ? result.stdout.trim() : "";
+    if (stdout.length > 0) {
+      // `exit 0` should be silent; anything printed is diagnostics, not a
+      // capability failure, so keep the verdict and surface it in debug mode.
+      bridgeLog("debug", `powershell.exe probe printed ${JSON.stringify(stdout.slice(0, 60))}`);
+    }
+    return { supported: true };
+  } catch (error) {
+    const reason = describeProbeError(error);
+    bridgeLog("warn", `powershell.exe probe failed: ${reason}`);
+    return { supported: false, reason };
+  }
+}
+
+/**
+ * PowerShell availability for the current session, probed at most once.
+ *
+ * The verdict is cached so the poll hot path never re-probes, and a failed
+ * probe cannot turn into one failed PowerShell spawn per interval tick.
+ */
+async function clipboardCapability(): Promise<ClipboardCapability> {
+  if (state.capability) return state.capability;
+
+  const verdict = await clipboardProbe();
+  state.capability = verdict;
+  return verdict;
+}
+
+/**
+ * Decides whether this session may receive a transcription right now. *
  * Every Pi session watches the same recordings folder, so without a gate a
  * single dictation lands in every open session. Under Herdr the focused pane
  * decides; elsewhere the clipboard path's terminal-focus and active-tab claim
@@ -470,17 +577,7 @@ function ensureRecordingSource(ctx: PiRuntimeContext, generation: number): void 
           // A stale session or a closed editor must not break the watcher.
         });
     },
-    log: (level, message) => {
-      // Never write to stdout/stderr: Pi owns the terminal and raw text there
-      // lands on top of the TUI and shreds the layout.
-      if (process.env.PI_SUPERWHISPER_PASTE_DEBUG) {
-        try {
-          process.emitWarning(`[superwhisper-paste] ${level}: ${message}`);
-        } catch {
-          // Diagnostics are best-effort.
-        }
-      }
-    },
+    log: bridgeLog,
   });
 
   source.start();
@@ -745,7 +842,9 @@ async function pasteClipboardChange(ctx: PiRuntimeContext, generation: number): 
   if (
     state.inFlightGeneration !== undefined ||
     state.activatingGeneration === generation ||
-    state.mode === "off"
+    state.mode === "off" ||
+    // A host that cannot run PowerShell must never spawn the probe.
+    state.capability?.supported === false
   ) {
     return;
   }
@@ -875,6 +974,9 @@ function teardownSessionResources(): void {
   state.inFlightGeneration = undefined;
   state.activatingGeneration = undefined;
   state.suppressPasteUntil = undefined;
+  // A probe verdict belongs to the host, not the session, but re-probing on the
+  // next session keeps a temporarily broken PATH from sticking forever.
+  state.capability = undefined;
 }
 
 /** Starts a new session generation and tears down the previous one. */
@@ -903,18 +1005,27 @@ function endSession(): void {
 function ensurePolling(ctx: PiRuntimeContext, generation: number): void {
   if (!isCurrentSession(ctx, generation)) return;
 
-  setupTerminalFocusTracking(ctx, generation);
-
   if (activeSource() === "recording") {
     // No clipboard polling and no clipboard baseline: this path reads
     // Superwhisper's own files, so a clipboard read would be pure overhead and
     // would also re-introduce the owner gates that do not apply here.
+    setupTerminalFocusTracking(ctx, generation);
     state.lastPasteSummary = undefined;
     ensureRecordingSource(ctx, generation);
     setStatus(ctx, generation);
     return;
   }
 
+  // An unsupported clipboard host gets no poll interval and no focus/active
+  // claim: there is nothing to poll, and claiming `active` would suggest a
+  // working bridge that is only waiting for a transcription.
+  if (state.capability?.supported === false) {
+    stopRecordingSource();
+    setStatus(ctx, generation);
+    return;
+  }
+
+  setupTerminalFocusTracking(ctx, generation);
   stopRecordingSource();
   setStatus(ctx, generation);
 
@@ -931,20 +1042,65 @@ function stopPolling(ctx: PiRuntimeContext, generation: number): void {
   setStatus(ctx, generation);
 }
 
+/**
+ * Reports why the clipboard path cannot run here.
+ *
+ * One notification per call site: startup notifies once, and `/sw-paste:on`
+ * repeats it once per invocation instead of silently doing nothing.
+ */
+function notifyClipboardUnsupported(
+  ctx: PiRuntimeContext,
+  generation: number,
+): void {
+  notify(ctx, generation, NOT_SUPPORTED_NOTIFY, "warning");
+}
+
 /** Baselines clipboard then starts polling (session_start path). */
 async function startPolling(ctx: PiRuntimeContext, generation: number): Promise<void> {
-  const text = (await readClipboardSnapshot())?.text;
-  if (!isCurrentSession(ctx, generation)) return;
-  state.lastClipboard = text;
+  // A `recording` source reads Superwhisper's own files and works on any
+  // platform, so it is never gated by the clipboard capability probe.
+  if (activeSource() !== "recording") {
+    // Decide capabilities before any clipboard read: a host with no PowerShell
+    // cannot baseline, and starting polling would only produce a permanent
+    // `clipboard read failed` line.
+    const capability = await clipboardCapability();
+    if (!isCurrentSession(ctx, generation)) return;
+
+    if (!capability.supported) {
+      state.lastPasteSummary = undefined;
+      ensurePolling(ctx, generation);
+      notifyClipboardUnsupported(ctx, generation);
+      return;
+    }
+
+    const text = (await readClipboardSnapshot())?.text;
+    if (!isCurrentSession(ctx, generation)) return;
+    state.lastClipboard = text;
+  }
+
   ensurePolling(ctx, generation);
 }
 
 /** Enables bridge mode and notifies the user. */
 async function arm(ctx: PiRuntimeContext, generation: number): Promise<void> {
-  const text = (await readClipboardSnapshot())?.text;
-  if (!isCurrentSession(ctx, generation)) return;
-  state.lastClipboard = text;
-  state.mode = "on";
+  if (activeSource() !== "recording") {
+    const capability = await clipboardCapability();
+    if (!isCurrentSession(ctx, generation)) return;
+
+    state.mode = "on";
+    if (!capability.supported) {
+      ensurePolling(ctx, generation);
+      notifyClipboardUnsupported(ctx, generation);
+      return;
+    }
+
+    const text = (await readClipboardSnapshot())?.text;
+    if (!isCurrentSession(ctx, generation)) return;
+    state.lastClipboard = text;
+  } else {
+    state.mode = "on";
+  }
+
   ensurePolling(ctx, generation);
   notify(ctx, generation, "Superwhisper paste bridge: enabled", "info");
 }

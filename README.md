@@ -27,10 +27,15 @@ The official Superwhisper Pi package (`@superwhisper/pi`) targets the deeplink/m
 - Slash commands: `/sw-paste:on` and `/sw-paste:off`.
 - Two transcription sources: clipboard polling (original) and Superwhisper's own recording files.
 - Windows clipboard polling with active-tab gating.
+- A single startup probe for `powershell.exe`: on a host without it, the bridge reports the requirement once instead of polling a read that cannot succeed.
 - Brief copy-suppression window so local terminal copy actions do not get auto-pasted back into Pi.
 - Clipboard-owner filtering so terminal/CLI-owned clipboard updates stay blocked by default.
 - Focus gating, so a dictation lands only in the focused Pi session.
 - Truncation on a code-point boundary: a dictation longer than `PI_SUPERWHISPER_PASTE_MAX_CHARS` ends without a lone surrogate, so an emoji at the cut is kept whole or dropped whole instead of pasting a replacement glyph. The limit is a whole number of code units; a fractional value is floored to the nearest whole unit before it reaches either truncation path.
+
+### Windows PowerShell requirement
+
+The clipboard source reads the clipboard through `powershell.exe`. Startup probes for it once, so on macOS, Linux, or a Windows image without `powershell.exe` on `PATH` the bridge says so instead of polling a read that can never succeed: the status line reads `SW paste: clipboard needs Windows PowerShell`, one warning names the requirement, and `/sw-paste:on` repeats that warning rather than silently doing nothing. The `recording` source does not need `powershell.exe`, so `PI_SUPERWHISPER_PASTE_SOURCE=recording` still starts on any platform.
 
 ## When the clipboard path is not enough
 
@@ -59,7 +64,7 @@ pi install npm:pi-superwhisper-paste
 Pin a specific version when you want reproducible installs:
 
 ```bash
-pi install npm:pi-superwhisper-paste@0.2.4
+pi install npm:pi-superwhisper-paste@0.2.5
 ```
 
 Install into the current project instead of your user Pi settings:
