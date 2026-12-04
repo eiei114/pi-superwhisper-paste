@@ -9,6 +9,7 @@ import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 
 import { loadExtensionModule } from "./helpers/load-extension.mjs";
+import { isPowerShellProbeArgs } from "./helpers/powershell-probe.mjs";
 
 const extensionUrl = new URL("../extensions/index.ts", import.meta.url);
 
@@ -81,12 +82,15 @@ test("regression: local terminal copy does not auto-paste into Pi", async () => 
   };
   const pasted = [];
 
-  const execFileMock = (_file, _args, _options, callback) => {
-    queueMicrotask(() => callback(null, JSON.stringify(clipboardSnapshot), ""));
+  // The capability probe runs before the first clipboard read, so answer it
+  // separately instead of with clipboard JSON.
+  const execFileMock = (_file, args, _options, callback) => {
+    const stdout = isPowerShellProbeArgs(args) ? "" : JSON.stringify(clipboardSnapshot);
+    queueMicrotask(() => callback(null, stdout, ""));
     return { kill() {} };
   };
-  execFileMock[promisify.custom] = async () => ({
-    stdout: JSON.stringify(clipboardSnapshot),
+  execFileMock[promisify.custom] = async (_file, args) => ({
+    stdout: isPowerShellProbeArgs(args) ? "" : JSON.stringify(clipboardSnapshot),
     stderr: "",
   });
 
@@ -178,12 +182,15 @@ test("regression: Code host owner is blocked by terminal denylist", async () => 
   };
   const pasted = [];
 
-  const execFileMock = (_file, _args, _options, callback) => {
-    queueMicrotask(() => callback(null, JSON.stringify(clipboardSnapshot), ""));
+  // The capability probe runs before the first clipboard read, so answer it
+  // separately instead of with clipboard JSON.
+  const execFileMock = (_file, args, _options, callback) => {
+    const stdout = isPowerShellProbeArgs(args) ? "" : JSON.stringify(clipboardSnapshot);
+    queueMicrotask(() => callback(null, stdout, ""));
     return { kill() {} };
   };
-  execFileMock[promisify.custom] = async () => ({
-    stdout: JSON.stringify(clipboardSnapshot),
+  execFileMock[promisify.custom] = async (_file, args) => ({
+    stdout: isPowerShellProbeArgs(args) ? "" : JSON.stringify(clipboardSnapshot),
     stderr: "",
   });
 
@@ -254,12 +261,15 @@ test("regression: local copy shortcuts suppress the next auto-paste", async () =
 
   let clipboardSnapshot = { text: "baseline", ...superwhisperOwner };
 
-  const execFileMock = (_file, _args, _options, callback) => {
-    queueMicrotask(() => callback(null, JSON.stringify(clipboardSnapshot), ""));
+  // The capability probe runs before the first clipboard read, so answer it
+  // separately instead of with clipboard JSON.
+  const execFileMock = (_file, args, _options, callback) => {
+    const stdout = isPowerShellProbeArgs(args) ? "" : JSON.stringify(clipboardSnapshot);
+    queueMicrotask(() => callback(null, stdout, ""));
     return { kill() {} };
   };
-  execFileMock[promisify.custom] = async () => ({
-    stdout: JSON.stringify(clipboardSnapshot),
+  execFileMock[promisify.custom] = async (_file, args) => ({
+    stdout: isPowerShellProbeArgs(args) ? "" : JSON.stringify(clipboardSnapshot),
     stderr: "",
   });
 

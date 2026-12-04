@@ -4,6 +4,16 @@ All notable changes to this project will be documented in this file.
 
 This project follows semantic versioning.
 
+## [0.2.5] - 2026-12-04
+
+### Fixed
+
+- Say the clipboard bridge needs Windows PowerShell instead of failing silently on another host. Startup now probes `powershell.exe` once (`-NoProfile -Command "exit 0"`), caches the verdict, and only then starts clipboard polling. On macOS, Linux, or a Windows image with no `powershell.exe` on `PATH`, the bridge no longer starts a poll loop that can only fail: it shows `SW paste v0.2.5: clipboard needs Windows PowerShell` instead of claiming an active clipboard, gives up the focus/active claim, and notifies once with the reason. `/sw-paste:on` repeats that single notification instead of silently doing nothing.
+- Route clipboard-path diagnostics through the same `log` sink as the recording source, so `PI_SUPERWHISPER_PASTE_DEBUG=1` explains a failed probe through `process.emitWarning` and never through stdout or stderr.
+- Keep the `recording` source ungated: `PI_SUPERWHISPER_PASTE_SOURCE=recording` still starts on any platform, because reading Superwhisper's own files works where the clipboard does not.
+
+The probe is injectable, so tests decide the verdict and never depend on the host platform.
+
 ## [0.2.4] - 2026-12-04
 
 ### Fixed
