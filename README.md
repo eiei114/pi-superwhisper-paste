@@ -30,6 +30,7 @@ The official Superwhisper Pi package (`@superwhisper/pi`) targets the deeplink/m
 - Brief copy-suppression window so local terminal copy actions do not get auto-pasted back into Pi.
 - Clipboard-owner filtering so terminal/CLI-owned clipboard updates stay blocked by default.
 - Focus gating, so a dictation lands only in the focused Pi session.
+- Truncation on a code-point boundary: a dictation longer than `PI_SUPERWHISPER_PASTE_MAX_CHARS` ends without a lone surrogate, so an emoji at the cut is kept whole or dropped whole instead of pasting a replacement glyph.
 
 ## When the clipboard path is not enough
 
@@ -58,7 +59,7 @@ pi install npm:pi-superwhisper-paste
 Pin a specific version when you want reproducible installs:
 
 ```bash
-pi install npm:pi-superwhisper-paste@0.2.3
+pi install npm:pi-superwhisper-paste@0.2.4
 ```
 
 Install into the current project instead of your user Pi settings:

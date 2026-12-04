@@ -167,8 +167,19 @@ test("extension registers control commands for slash autocomplete", () => {
 
 test("extension truncates clipboard reads before PowerShell stdout", () => {
   assert.match(extensionSource, /\$limit = \$\{limit\}/);
-  assert.match(extensionSource, /Substring\(0, \$limit\)/);
+  assert.match(extensionSource, /Substring\(0, \$end\)/);
+  assert.match(extensionSource, /\$last -ge 0xD800 -and \$last -le 0xDBFF/);
   assert.match(extensionSource, /async function readClipboardSnapshot[\s\S]*catch \{/);
+});
+
+test("extension truncates clipboard reads through the shared surrogate helper", () => {
+  assert.match(
+    extensionSource,
+    /import \{[\s\S]*truncationEnd,[\s\S]*\} from "\.\/recording-source\.ts";/,
+  );
+  assert.match(extensionSource, /function truncateClipboardText\(text: string, limit: number\): string/);
+  // One rule for both sources: no raw slice may cut a pair on the JS side.
+  assert.doesNotMatch(extensionSource, /text\.slice\(0, limit\)/);
 });
 
 test("extension guards stale session callbacks before touching Pi UI", () => {

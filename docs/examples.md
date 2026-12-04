@@ -29,7 +29,7 @@ Run these commands inside Pi's input box:
 | `PI_SUPERWHISPER_PASTE_SOURCE` | `clipboard` | Where transcriptions come from: `clipboard`, `recording`, or `auto`. `recording` opts into the recordings folder; `auto` uses it when present, else `clipboard`. |
 | `PI_SUPERWHISPER_PASTE_RECORDINGS_DIR` | `%LOCALAPPDATA%\com.superwhisper.app\recordings` | Recordings folder read by the `recording` source. |
 | `PI_SUPERWHISPER_PASTE_INTERVAL_MS` | `800` | Clipboard polling interval in milliseconds. Values outside Node's timer range (1 to 2,147,483,647 ms, inclusive) or invalid values fall back to 800 ms. |
-| `PI_SUPERWHISPER_PASTE_MAX_CHARS` | `8000` | Maximum clipboard or recording text length to paste. |
+| `PI_SUPERWHISPER_PASTE_MAX_CHARS` | `8000` | Maximum clipboard or recording text length to paste, in UTF-16 code units. A cut that would land inside an emoji drops that astral character whole, so the pasted text never ends in a lone surrogate. |
 | `PI_SUPERWHISPER_PASTE_IGNORE_COPY_MS` | `1500` | Ignore clipboard changes briefly after local terminal copy shortcuts. |
 | `PI_SUPERWHISPER_PASTE_OWNER_DENYLIST` | `windowsterminal, windows terminal, openconsole, wezterm, alacritty, mintty, conhost, cmd.exe, code, powershell, pwsh, bash, cursor, wsl (and .exe variants)` | Comma-separated clipboard owner process/path substrings blocked from auto-paste. |
 | `PI_SUPERWHISPER_PASTE_DEBUG` | unset | Emit source diagnostics through `process.emitWarning`. Never writes to stdout/stderr, which would corrupt the TUI. |

@@ -4,6 +4,13 @@ All notable changes to this project will be documented in this file.
 
 This project follows semantic versioning.
 
+## [0.2.4] - 2026-12-04
+
+### Fixed
+
+- End a truncated clipboard transcription on a code-point boundary. A clipboard text longer than `PI_SUPERWHISPER_PASTE_MAX_CHARS` that was cut between the two halves of an emoji no longer pastes a lone surrogate, so the character arrives intact (or is dropped whole) instead of showing a replacement character mid-dictation.
+- Share one truncation rule between the clipboard and recording sources: the PowerShell clipboard probe and the JavaScript side of `readClipboardSnapshot` both step back one code unit when the last kept unit is a high surrogate, instead of two divergent raw slices.
+
 ## [0.2.3] - 2026-12-03
 
 ### Fixed

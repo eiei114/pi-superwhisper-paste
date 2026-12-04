@@ -634,3 +634,183 @@ test("regression: malformed clipboard JSON does not stop startup or later pollin
     }
   }
 });
+
+/**
+ * The clipboard path truncates twice: once inside the PowerShell probe and once
+ * on the JavaScript side of `readClipboardSnapshot`. Both must stop on a code
+ * point boundary, so these cases mock `execFile` with the text a correct probe
+ * hands back and assert what actually reaches the editor.
+ *
+ * The first response seeds the startup baseline and the later ones are the
+ * clipboard contents that must be pasted, because a baseline equal to the
+ * pasted text would hit the no-re-paste guard.
+ */
+async function withClipboardBoundaryRead({ maxChars, responses, body }) {
+  const originalExecFile = childProcess.execFile;
+  const originalWrite = process.stdout.write;
+  const originalEnv = new Map(
+    [
+      "PI_SUPERWHISPER_PASTE",
+      "PI_SUPERWHISPER_PASTE_SOURCE",
+      "PI_SUPERWHISPER_PASTE_INTERVAL_MS",
+      "PI_SUPERWHISPER_PASTE_MAX_CHARS",
+    ].map((key) => [key, process.env[key]]),
+  );
+  const originalTemp = new Map(["TMP", "TEMP", "TMPDIR"].map((key) => [key, process.env[key]]));
+  const tempModules = [];
+  const tempRoot = await mkdtemp(join(tmpdir(), "pi-superwhisper-paste-surrogate-"));
+  const harness = createClipboardHarness();
+  const reads = [];
+  const readOptions = [];
+
+  const respond = (_file, _args, options) => {
+    readOptions.push(options);
+    const next = responses[Math.min(reads.length, responses.length - 1)];
+    reads.push(next);
+    return clipboardResult(next);
+  };
+
+  const execFileMock = (_file, args, options, callback) => {
+    const stdout = respond(_file, args, options);
+    queueMicrotask(() => callback(null, stdout, ""));
+    return { kill() {} };
+  };
+  // The extension awaits the promisified `execFile`, so the promisified form
+  // delegates to the callback mock and only one path records each read.
+  execFileMock[promisify.custom] = (_file, args, options) =>
+    new Promise((resolve, reject) => {
+      execFileMock(_file, args, options, (error, stdout, stderr) => {
+        if (error) reject(error);
+        else resolve({ stdout, stderr });
+      });
+    });
+
+  childProcess.execFile = execFileMock;
+  syncBuiltinESMExports();
+  // Swallow only the extension's terminal escape writes. The node:test runner
+  // reports through this stream, and dropping its frames can hang the run.
+  process.stdout.write = (chunk, ...rest) =>
+    typeof chunk === "string" && chunk.startsWith("\u001b")
+      ? true
+      : originalWrite.call(process.stdout, chunk, ...rest);
+  process.env.PI_SUPERWHISPER_PASTE = "on";
+  // These cases assert clipboard behaviour specifically, so pin the source
+  // rather than letting `auto` prefer the recordings path on this machine.
+  process.env.PI_SUPERWHISPER_PASTE_SOURCE = "clipboard";
+  process.env.PI_SUPERWHISPER_PASTE_INTERVAL_MS = "20";
+  if (maxChars === undefined) delete process.env.PI_SUPERWHISPER_PASTE_MAX_CHARS;
+  else process.env.PI_SUPERWHISPER_PASTE_MAX_CHARS = maxChars;
+  process.env.TMP = tempRoot;
+  process.env.TEMP = tempRoot;
+  process.env.TMPDIR = tempRoot;
+
+  let sessionStarted = false;
+  try {
+    const imported = await importExtensionFromTypeScript();
+    tempModules.push(imported);
+    imported.module.default(harness.pi);
+    await assert.doesNotReject(
+      harness.handler("session_start")({}, harness.ctx),
+      "a clipboard read must not abort Pi session startup",
+    );
+    sessionStarted = true;
+    await body({ harness, reads, readOptions });
+  } finally {
+    try {
+      if (sessionStarted) await harness.handler("session_shutdown")();
+    } finally {
+      childProcess.execFile = originalExecFile;
+      syncBuiltinESMExports();
+      process.stdout.write = originalWrite;
+
+      for (const [key, value] of originalEnv) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+      for (const [key, value] of originalTemp) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+
+      await Promise.all(tempModules.map(({ cleanup }) => cleanup()));
+      await rm(tempRoot, { recursive: true, force: true });
+    }
+  }
+}
+
+/** Every assertion a truncated paste must satisfy: whole code points only. */
+function assertWholeCodePoints(text, label) {
+  assert.ok(!text.includes("\uFFFD"), `${label}: no replacement character`);
+  assert.ok(!/(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(text), `${label}: no lone low surrogate`);
+  assert.ok(!/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/.test(text), `${label}: no lone high surrogate`);
+  assert.equal(Array.from(text).join(""), text, `${label}: Array.from round-trips`);
+}
+
+test("regression: a clipboard cut landing exactly after an astral character keeps it whole", async () => {
+  await withClipboardBoundaryRead({
+    maxChars: "4",
+    // Four code units of dictation that end exactly on the emoji.
+    responses: ["startup baseline", "startup baseline", "ab\uD83D\uDE00cd"],
+    body: async ({ harness }) => {
+      await waitFor(() => harness.pasted.length === 1, "expected the clipboard text to be pasted");
+      assert.deepEqual(harness.pasted, ["ab\uD83D\uDE00"]);
+      assert.equal(harness.pasted[0].length, 4, "kept text is exactly the limit");
+      assert.equal(harness.pasted[0].codePointAt(2), 0x1f600, "the emoji survives whole");
+      assertWholeCodePoints(harness.pasted[0], "exact-boundary paste");
+    },
+  });
+});
+
+test("regression: a clipboard cut inside a surrogate pair drops the astral character whole", async () => {
+  await withClipboardBoundaryRead({
+    maxChars: "4",
+    // `abc😀de`: a raw `slice(0, 4)` would keep the high half of the emoji.
+    responses: ["startup baseline", "startup baseline", "abc\uD83D\uDE00de"],
+    body: async ({ harness }) => {
+      await waitFor(() => harness.pasted.length === 1, "expected the clipboard text to be pasted");
+      assert.deepEqual(harness.pasted, ["abc"]);
+      assert.equal(harness.pasted[0].length, 3, "the pair is dropped, so one unit goes too");
+      assertWholeCodePoints(harness.pasted[0], "straddling paste");
+    },
+  });
+});
+
+test("regression: the clipboard default limit stays 8000 code units without PI_SUPERWHISPER_PASTE_MAX_CHARS", async () => {
+  // The emoji starts at unit 7999, so it straddles the default 8000 cut.
+  const long = `${"a".repeat(7999)}\uD83D\uDE00${"b".repeat(10)}`;
+  await withClipboardBoundaryRead({
+    maxChars: undefined,
+    responses: ["startup baseline", "startup baseline", long],
+    body: async ({ harness, readOptions }) => {
+      await waitFor(() => harness.pasted.length === 1, "expected the clipboard text to be pasted");
+      assert.deepEqual(harness.pasted, ["a".repeat(7999)]);
+      assert.equal(harness.pasted[0].length, 7999, "the straddling pair is dropped whole");
+      assertWholeCodePoints(harness.pasted[0], "default-limit paste");
+
+      const sizes = readOptions.map((options) => options?.maxBuffer);
+      assert.ok(sizes.length > 0, "expected at least one clipboard read");
+      assert.ok(
+        sizes.every((size) => size === 8000 * 4 + 1024),
+        `maxBuffer must stay sized from the 8000 default: ${JSON.stringify(sizes)}`,
+      );
+    },
+  });
+});
+
+test("regression: PI_SUPERWHISPER_PASTE_MAX_CHARS still sizes maxBuffer from the configured limit", async () => {
+  await withClipboardBoundaryRead({
+    maxChars: "4096",
+    responses: ["startup baseline", "startup baseline", "dictated after the configured limit"],
+    body: async ({ harness, readOptions }) => {
+      await waitFor(() => harness.pasted.length === 1, "expected the clipboard text to be pasted");
+      assert.deepEqual(harness.pasted, ["dictated after the configured limit"]);
+
+      const sizes = readOptions.map((options) => options?.maxBuffer);
+      assert.ok(sizes.length > 0, "expected at least one clipboard read");
+      assert.ok(
+        sizes.every((size) => size === 4096 * 4 + 1024),
+        `maxBuffer must be sized from the configured limit: ${JSON.stringify(sizes)}`,
+      );
+    },
+  });
+});
