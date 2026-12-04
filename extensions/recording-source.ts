@@ -89,8 +89,11 @@ export function highWaterMark(dir: string): number {
  * emoji leaves an unpaired high surrogate, which reaches the editor as a
  * replacement character in the middle of the dictation. When the last kept
  * code unit is a high surrogate, the whole astral character is dropped.
+ *
+ * Exported so both transcription sources (`recording` and `clipboard`) truncate
+ * through one implementation instead of two divergent slices.
  */
-function truncationEnd(text: string, maxChars: number): number {
+export function truncationEnd(text: string, maxChars: number): number {
   let end = Math.max(0, Math.min(maxChars, text.length));
   if (end < text.length && end > 0) {
     const last = text.charCodeAt(end - 1);

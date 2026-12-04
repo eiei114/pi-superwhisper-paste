@@ -4,11 +4,15 @@ import { readFile, writeFile } from "node:fs/promises";
 import { tmpdir, homedir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
-import { createRecordingSource, recordingsDirAvailable } from "./recording-source.ts";
+import {
+  createRecordingSource,
+  recordingsDirAvailable,
+  truncationEnd,
+} from "./recording-source.ts";
 import type { RecordingSource } from "./recording-source.ts";
 
 const execFileAsync = promisify(execFile);
-const EXTENSION_VERSION = "0.2.3";
+const EXTENSION_VERSION = "0.2.4";
 
 const STATUS_KEY = "superwhisper-paste";
 /** Paste summary shown while clipboard reads keep failing. */
@@ -190,8 +194,14 @@ function runtimeConfig(): RuntimeConfig {
       parsedInterval >= 1 && parsedInterval <= MAX_TIMER_DELAY_MS
         ? parsedInterval
         : DEFAULT_INTERVAL_MS,
+    // PowerShell rounds a fractional `Substring` index/length, so a fractional
+    // limit would let the probe keep a lone high surrogate that the JavaScript
+    // side has already dropped. Normalize to whole code units here so both
+    // truncation paths see one integer limit.
     maxChars:
-      Number.isFinite(parsedMaxChars) && parsedMaxChars > 0 ? parsedMaxChars : DEFAULT_MAX_CHARS,
+      Number.isFinite(parsedMaxChars) && parsedMaxChars >= 1
+        ? Math.floor(parsedMaxChars)
+        : DEFAULT_MAX_CHARS,
     ignoreCopyMs:
       Number.isFinite(parsedIgnoreCopy) && parsedIgnoreCopy >= 0
         ? parsedIgnoreCopy
@@ -496,8 +506,26 @@ function clipboardPowerShellCommand(limit: number): string {
   return script;
 }
 
+/**
+ * Cuts clipboard text to `limit` code units without splitting a surrogate pair.
+ *
+ * Both the PowerShell probe and this side of `readClipboardSnapshot` truncate,
+ * so both go through `truncationEnd`: one rule, and no path can hand back a
+ * string that ends in a lone high surrogate. A pair that straddles the cut is
+ * dropped whole, which keeps `Array.from(text)` round-tripping instead of
+ * reaching the editor as a replacement glyph mid-dictation.
+ */
+function truncateClipboardText(text: string, limit: number): string {
+  if (text.length <= limit) return text;
+  return text.slice(0, truncationEnd(text, limit));
+}
+
 /** Builds a PowerShell command that reads clipboard text truncated to `limit` characters. */
 function buildClipboardPowerShellScript(limit: number): string {
+  // Floored so a caller that passes a fractional limit directly cannot make
+  // PowerShell round the index and step back on the wrong code unit.
+  const charLimit = Math.floor(limit);
+
   return [
     "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8",
     "$signature = @\"",
@@ -509,7 +537,7 @@ function buildClipboardPowerShellScript(limit: number): string {
     "}",
     "\"@",
     "Add-Type -TypeDefinition $signature -ErrorAction SilentlyContinue",
-    `$limit = ${limit}`,
+    `$limit = ${charLimit}`,
     "$text = Get-Clipboard -Raw -Format Text -ErrorAction SilentlyContinue",
     "$ownerProcessName = $null",
     "$ownerProcessPath = $null",
@@ -528,7 +556,15 @@ function buildClipboardPowerShellScript(limit: number): string {
     "  }",
     "} catch {}",
     "if ($null -ne $text) {",
-    "  if ($text.Length -gt $limit) { $text = $text.Substring(0, $limit) }",
+    "  if ($text.Length -gt $limit) {",
+    // PowerShell indexes strings by UTF-16 code unit too, so the probe must
+    // apply the same surrogate rule as `truncationEnd` on the JavaScript side.
+    "    $end = $limit",
+    "    $last = [int][char]$text[$end - 1]",
+    "    if ($last -ge 0xD800 -and $last -le 0xDBFF) { $end = $end - 1 }",
+    "    if ($end -lt 0) { $end = 0 }",
+    "    $text = $text.Substring(0, $end)",
+    "  }",
     "}",
     "$result = @{ text = $text; ownerProcessName = $ownerProcessName; ownerProcessPath = $ownerProcessPath }",
     "[Console]::Out.Write(($result | ConvertTo-Json -Compress))",
@@ -557,7 +593,7 @@ async function readClipboardSnapshot(): Promise<ClipboardSnapshot | undefined> {
     const snapshot = JSON.parse(stdout) as ClipboardSnapshot;
     const text = typeof snapshot.text === "string" ? snapshot.text : undefined;
     return {
-      text: text && text.length > limit ? text.slice(0, limit) : text,
+      text: text === undefined ? undefined : truncateClipboardText(text, limit),
       ownerProcessName:
         typeof snapshot.ownerProcessName === "string" ? snapshot.ownerProcessName : undefined,
       ownerProcessPath:

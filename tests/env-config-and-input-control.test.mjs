@@ -65,6 +65,8 @@ export {
   recordingsDir,
   ownerDenylist,
   shouldAcceptClipboardSource,
+  truncateClipboardText,
+  buildClipboardPowerShellScript,
   parseControlCommand,
   DEFAULT_SOURCE,
   DEFAULT_INTERVAL_MS,
@@ -98,6 +100,8 @@ test("source exposes all documented parsing helpers for instrumentation", () => 
   assert.match(extensionSource, /function recordingsDir\(\): string/);
   assert.match(extensionSource, /function ownerDenylist\(\)/);
   assert.match(extensionSource, /function shouldAcceptClipboardSource/);
+  assert.match(extensionSource, /function truncateClipboardText\(text: string, limit: number\): string/);
+  assert.match(extensionSource, /function buildClipboardPowerShellScript/);
   assert.match(extensionSource, /function parseControlCommand/);
 
   for (const name of [
@@ -108,11 +112,108 @@ test("source exposes all documented parsing helpers for instrumentation", () => 
     "recordingsDir",
     "ownerDenylist",
     "shouldAcceptClipboardSource",
+    "truncateClipboardText",
+    "buildClipboardPowerShellScript",
     "parseControlCommand",
     "__resetCaches",
   ]) {
     assert.equal(typeof ext[name], "function", `missing exported helper: ${name}`);
   }
+});
+
+test("clipboard truncation keeps whole code points and drops a straddling pair", () => {
+  const truncate = ext.truncateClipboardText;
+
+  // An astral character ending exactly on the limit is kept whole.
+  assert.equal(truncate("ab\uD83D\uDE00cd", 4), "ab\uD83D\uDE00");
+  assert.equal(truncate("ab\uD83D\uDE00cd", 4).length, 4);
+
+  // A pair straddling the cut is dropped whole instead of leaving a lone high
+  // surrogate, which the editor would render as a replacement glyph.
+  assert.equal(truncate("abc\uD83D\uDE00de", 4), "abc");
+
+  // Not even one astral character fits, so the text truncates to empty.
+  assert.equal(truncate("\uD83D\uDE00x", 1), "");
+
+  // Shorter text, and an exact fit, come back untouched.
+  assert.equal(truncate("abc", 4), "abc");
+  assert.equal(truncate("abcd", 4), "abcd");
+
+  for (const [text, limit] of [
+    ["ab\uD83D\uDE00cd", 4],
+    ["abc\uD83D\uDE00de", 4],
+    ["\uD83D\uDE00x", 1],
+    ["a\uD83D\uDE00b\uD83D\uDE80c", 4],
+  ]) {
+    const out = truncate(text, limit);
+    assert.ok(out.length <= limit, `${JSON.stringify(text)}/${limit} stays within the limit`);
+    assert.ok(!out.includes("\uFFFD"), `${JSON.stringify(text)}/${limit} has no replacement character`);
+    assert.ok(
+      !/(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(out),
+      `${JSON.stringify(text)}/${limit} has no lone low surrogate`,
+    );
+    assert.ok(
+      !/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/.test(out),
+      `${JSON.stringify(text)}/${limit} has no lone high surrogate`,
+    );
+    assert.equal(Array.from(out).join(""), out, `${JSON.stringify(text)}/${limit} round-trips`);
+  }
+});
+
+test("the PowerShell clipboard probe applies the same surrogate rule as the JS side", () => {
+  const script = ext.buildClipboardPowerShellScript(4);
+  // The probe truncates before stdout, so it must not cut a pair either: it
+  // inspects the last kept code unit and steps back on a high surrogate.
+  assert.match(script, /\$limit = 4/);
+  assert.match(script, /\$text\.Length -gt \$limit/);
+  assert.match(script, /0xD800/);
+  assert.match(script, /0xDBFF/);
+  assert.match(script, /Substring\(0, \$end\)/);
+  assert.doesNotMatch(script, /Substring\(0, \$limit\)/);
+});
+
+test("a fractional PI_SUPERWHISPER_PASTE_MAX_CHARS normalizes to a whole code-unit limit", (t) => {
+  const restoreEnv = snapshotEnv();
+  t.after(restoreEnv);
+
+  // PowerShell rounds a fractional `Substring` index and length, so passing
+  // `4.5` straight through made the probe read the low surrogate instead of the
+  // high one and hand back `abc` plus a lone high surrogate. Both truncation
+  // paths must see one integer limit instead.
+  for (const [raw, expected] of [
+    ["4.5", 4],
+    ["4.9", 4],
+    ["8000.7", 8000],
+    ["1.5", 1],
+    ["4096", 4096],
+  ]) {
+    ext.__resetCaches();
+    process.env.PI_SUPERWHISPER_PASTE_MAX_CHARS = raw;
+    assert.equal(ext.maxChars(), expected, `maxChars=${JSON.stringify(raw)}`);
+    assert.ok(
+      Number.isInteger(ext.maxChars()),
+      `maxChars=${JSON.stringify(raw)} must be a whole number of code units`,
+    );
+  }
+
+  // Values below one code unit cannot cut anything sensibly, so they keep the
+  // documented fallback instead of normalizing to 0 (which would paste nothing).
+  for (const raw of ["0.5", "0.9", "0", "-0.5"]) {
+    ext.__resetCaches();
+    process.env.PI_SUPERWHISPER_PASTE_MAX_CHARS = raw;
+    assert.equal(ext.maxChars(), 8000, `maxChars=${JSON.stringify(raw)}`);
+  }
+
+  // The probe is generated from that same integer, so a fractional limit can no
+  // longer reach PowerShell at all.
+  ext.__resetCaches();
+  process.env.PI_SUPERWHISPER_PASTE_MAX_CHARS = "4.5";
+  assert.match(ext.buildClipboardPowerShellScript(ext.maxChars()), /\$limit = 4/);
+
+  // A fractional limit handed straight to the builder is floored as well, so no
+  // caller can reintroduce the rounding path.
+  assert.match(ext.buildClipboardPowerShellScript(4.5), /\$limit = 4\n/);
+  assert.doesNotMatch(ext.buildClipboardPowerShellScript(4.5), /\$limit = 4\.5/);
 });
 
 test("PI_SUPERWHISPER_PASTE disables the bridge for 0/false/no/off in any case and padding", (t) => {
