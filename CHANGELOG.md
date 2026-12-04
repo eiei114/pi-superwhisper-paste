@@ -10,6 +10,7 @@ This project follows semantic versioning.
 
 - End a truncated clipboard transcription on a code-point boundary. A clipboard text longer than `PI_SUPERWHISPER_PASTE_MAX_CHARS` that was cut between the two halves of an emoji no longer pastes a lone surrogate, so the character arrives intact (or is dropped whole) instead of showing a replacement character mid-dictation.
 - Share one truncation rule between the clipboard and recording sources: the PowerShell clipboard probe and the JavaScript side of `readClipboardSnapshot` both step back one code unit when the last kept unit is a high surrogate, instead of two divergent raw slices.
+- Normalize `PI_SUPERWHISPER_PASTE_MAX_CHARS` to a whole number of UTF-16 code units before either truncation path sees it. A fractional limit (`4.5`) made PowerShell round the `Substring` index and length, so the clipboard probe read the low half of a surrogate pair instead of the high one and handed back a lone high surrogate that the paste path passed straight through. The limit is floored now (a value below `1` keeps the `8000` default), so the probe and the JavaScript helper share one integer limit.
 
 ## [0.2.3] - 2026-12-03
 

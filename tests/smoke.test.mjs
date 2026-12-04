@@ -166,7 +166,10 @@ test("extension registers control commands for slash autocomplete", () => {
 });
 
 test("extension truncates clipboard reads before PowerShell stdout", () => {
-  assert.match(extensionSource, /\$limit = \$\{limit\}/);
+  // The probe interpolates a floored limit, so a fractional env value cannot
+  // reach PowerShell and be rounded onto the wrong code unit.
+  assert.match(extensionSource, /const charLimit = Math\.floor\(limit\);/);
+  assert.match(extensionSource, /\$limit = \$\{charLimit\}/);
   assert.match(extensionSource, /Substring\(0, \$end\)/);
   assert.match(extensionSource, /\$last -ge 0xD800 -and \$last -le 0xDBFF/);
   assert.match(extensionSource, /async function readClipboardSnapshot[\s\S]*catch \{/);

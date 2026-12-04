@@ -194,8 +194,14 @@ function runtimeConfig(): RuntimeConfig {
       parsedInterval >= 1 && parsedInterval <= MAX_TIMER_DELAY_MS
         ? parsedInterval
         : DEFAULT_INTERVAL_MS,
+    // PowerShell rounds a fractional `Substring` index/length, so a fractional
+    // limit would let the probe keep a lone high surrogate that the JavaScript
+    // side has already dropped. Normalize to whole code units here so both
+    // truncation paths see one integer limit.
     maxChars:
-      Number.isFinite(parsedMaxChars) && parsedMaxChars > 0 ? parsedMaxChars : DEFAULT_MAX_CHARS,
+      Number.isFinite(parsedMaxChars) && parsedMaxChars >= 1
+        ? Math.floor(parsedMaxChars)
+        : DEFAULT_MAX_CHARS,
     ignoreCopyMs:
       Number.isFinite(parsedIgnoreCopy) && parsedIgnoreCopy >= 0
         ? parsedIgnoreCopy
@@ -516,6 +522,10 @@ function truncateClipboardText(text: string, limit: number): string {
 
 /** Builds a PowerShell command that reads clipboard text truncated to `limit` characters. */
 function buildClipboardPowerShellScript(limit: number): string {
+  // Floored so a caller that passes a fractional limit directly cannot make
+  // PowerShell round the index and step back on the wrong code unit.
+  const charLimit = Math.floor(limit);
+
   return [
     "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8",
     "$signature = @\"",
@@ -527,7 +537,7 @@ function buildClipboardPowerShellScript(limit: number): string {
     "}",
     "\"@",
     "Add-Type -TypeDefinition $signature -ErrorAction SilentlyContinue",
-    `$limit = ${limit}`,
+    `$limit = ${charLimit}`,
     "$text = Get-Clipboard -Raw -Format Text -ErrorAction SilentlyContinue",
     "$ownerProcessName = $null",
     "$ownerProcessPath = $null",

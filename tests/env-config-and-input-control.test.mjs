@@ -172,6 +172,50 @@ test("the PowerShell clipboard probe applies the same surrogate rule as the JS s
   assert.doesNotMatch(script, /Substring\(0, \$limit\)/);
 });
 
+test("a fractional PI_SUPERWHISPER_PASTE_MAX_CHARS normalizes to a whole code-unit limit", (t) => {
+  const restoreEnv = snapshotEnv();
+  t.after(restoreEnv);
+
+  // PowerShell rounds a fractional `Substring` index and length, so passing
+  // `4.5` straight through made the probe read the low surrogate instead of the
+  // high one and hand back `abc` plus a lone high surrogate. Both truncation
+  // paths must see one integer limit instead.
+  for (const [raw, expected] of [
+    ["4.5", 4],
+    ["4.9", 4],
+    ["8000.7", 8000],
+    ["1.5", 1],
+    ["4096", 4096],
+  ]) {
+    ext.__resetCaches();
+    process.env.PI_SUPERWHISPER_PASTE_MAX_CHARS = raw;
+    assert.equal(ext.maxChars(), expected, `maxChars=${JSON.stringify(raw)}`);
+    assert.ok(
+      Number.isInteger(ext.maxChars()),
+      `maxChars=${JSON.stringify(raw)} must be a whole number of code units`,
+    );
+  }
+
+  // Values below one code unit cannot cut anything sensibly, so they keep the
+  // documented fallback instead of normalizing to 0 (which would paste nothing).
+  for (const raw of ["0.5", "0.9", "0", "-0.5"]) {
+    ext.__resetCaches();
+    process.env.PI_SUPERWHISPER_PASTE_MAX_CHARS = raw;
+    assert.equal(ext.maxChars(), 8000, `maxChars=${JSON.stringify(raw)}`);
+  }
+
+  // The probe is generated from that same integer, so a fractional limit can no
+  // longer reach PowerShell at all.
+  ext.__resetCaches();
+  process.env.PI_SUPERWHISPER_PASTE_MAX_CHARS = "4.5";
+  assert.match(ext.buildClipboardPowerShellScript(ext.maxChars()), /\$limit = 4/);
+
+  // A fractional limit handed straight to the builder is floored as well, so no
+  // caller can reintroduce the rounding path.
+  assert.match(ext.buildClipboardPowerShellScript(4.5), /\$limit = 4\n/);
+  assert.doesNotMatch(ext.buildClipboardPowerShellScript(4.5), /\$limit = 4\.5/);
+});
+
 test("PI_SUPERWHISPER_PASTE disables the bridge for 0/false/no/off in any case and padding", (t) => {
   t.after(snapshotEnv());
 
