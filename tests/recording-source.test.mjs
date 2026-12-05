@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { stripTypeScriptTypes } from "node:module";
 import { tmpdir } from "node:os";
@@ -400,18 +400,35 @@ test("a give-up followed by a brand-new folder in the same instant is discovered
     });
     source.start();
 
+    // Everything below runs in ONE synchronous turn, with no `await` in
+    // between: fs.watch callbacks cannot run until the turn ends, so the
+    // listing inside poll() is the only path that can find the new folder.
+    // With an `await` between creating the folder and polling, fs.watch's
+    // event-driven consider() delivers it first and this assertion would hold
+    // even if the same-tick listing were removed.
+
     // fs.watch announces a cancelled recording: the folder is announced, then
     // removed before its meta.json ever lands, which drives the hot cadence.
-    const cancelled = await rec.addEmptyRecording("1793612972");
+    const cancelled = join(rec.dir, "1793612972");
+    mkdirSync(cancelled);
     source.consider("1793612972");
-    await rm(cancelled, { recursive: true, force: true });
+    rmSync(cancelled, { recursive: true, force: true });
 
     // A second dictation lands in the same instant. fs.watch coalesced or
     // dropped its event, so only a listing can find it.
-    await rec.addRecording("1793612973", { result: "second dictation" });
+    const fresh = join(rec.dir, "1793612973");
+    mkdirSync(fresh);
+    writeFileSync(
+      join(fresh, "meta.json"),
+      JSON.stringify({ result: "second dictation" }),
+      "utf8",
+    );
 
     // One poll pass: the give-up empties pending, and the same tick lists.
     source.poll();
+    // Stop first so a regression fails fast instead of leaving the 60 s poller
+    // holding the process open.
+    source.stop();
 
     assert.ok(
       logs.some((line) => line.startsWith("debug:give up on recording 1793612972 (folder gone)")),
@@ -422,7 +439,6 @@ test("a give-up followed by a brand-new folder in the same instant is discovered
       ["second dictation"],
       "the new folder must be found in the give-up tick, not 60s later",
     );
-    source.stop();
   } finally {
     await rec.cleanup();
     await cleanup();
