@@ -203,10 +203,22 @@ export function createRecordingSource(options: RecordingSourceOptions): Recordin
   const hotPollMs = options.hotPollMs ?? DEFAULT_HOT_POLL_MS;
   const log = options.log ?? (() => {});
 
-  /** Recording ids already handled, so each transcription is delivered once. */
+  /** Recording ids already delivered (or rejected as stale), so each is handled once. */
   const seen = new Set<string>();
   /** Ids whose meta.json is missing or incomplete; retried on the hot cadence. */
   const pending = new Set<string>();
+  /**
+   * Ids we stopped retrying because their folder vanished or went stale, with the
+   * `meta.json` mtime observed when we gave up (undefined when there was no file).
+   *
+   * A give-up is not final: Superwhisper can recreate a cancelled recording's
+   * folder or rewrite `meta.json` for the same id after a retry, so the id is only
+   * removed from `pending`, and the idle listing re-considers it once its
+   * `meta.json` changes. That is what lets a later complete, fresh transcription
+   * for the same folder be delivered exactly once, while a leftover folder that
+   * never changes is not re-read on every idle poll.
+   */
+  const givenUp = new Map<string, number | undefined>();
 
   let running = false;
   let highWater = 0;
@@ -234,7 +246,14 @@ export function createRecordingSource(options: RecordingSourceOptions): Recordin
     }
   }
 
+  /**
+   * One attempt at a recording id. A give-up only removes the id from
+   * `pending`; it is not final, because Superwhisper can complete the same
+   * folder later.
+   */
   function tryDeliver(id: string): void {
+    if (!running || seen.has(id)) return;
+
     const maxChars = options.maxChars();
     const read = readRecordingResult(dir, id, maxChars);
 
@@ -247,15 +266,17 @@ export function createRecordingSource(options: RecordingSourceOptions): Recordin
       const age = recordingAge(dir, id);
       if (age === undefined || age > freshMs) {
         pending.delete(id);
-        seen.add(id);
+        givenUp.set(id, recordingMtime(dir, id));
         log("debug", `give up on recording ${id} (${age === undefined ? "folder gone" : "no result"})`);
-      } else {
-        pending.add(id);
+        return;
       }
+      givenUp.delete(id);
+      pending.add(id);
       return;
     }
 
     pending.delete(id);
+    givenUp.delete(id);
     seen.add(id);
 
     const mtime = recordingMtime(dir, id);
@@ -288,16 +309,26 @@ export function createRecordingSource(options: RecordingSourceOptions): Recordin
       const id = entry.name;
       if (seen.has(id) || pending.has(id)) continue;
       const n = Number(id);
-      if (Number.isFinite(n) && n > highWater) consider(id);
+      if (!Number.isFinite(n) || n <= highWater) continue;
+      // A given-up folder is retried once its meta.json changes: that is a
+      // retried recording becoming complete, not the leftover empty folder that
+      // was given up on.
+      if (givenUp.has(id) && recordingMtime(dir, id) === givenUp.get(id)) continue;
+      consider(id);
     }
   }
 
   function poll(): void {
     if (!running) return;
 
+    const pendingBefore = pending.size;
     for (const id of [...pending]) tryDeliver(id);
-    // The hot cadence only retries known folders; listing runs on the idle tick.
-    if (currentPollMs !== hotPollMs) scanForNew();
+
+    // The hot cadence only retries known folders, but a give-up that empties the
+    // queue is exactly the moment a new recording can be waiting: list now, in
+    // this same tick, instead of deferring it to the next idle poll.
+    const emptiedByRetry = pendingBefore > 0 && pending.size === 0;
+    if (emptiedByRetry || currentPollMs !== hotPollMs) scanForNew();
 
     // Nothing outstanding: fall back to the idle cadence and let fs.watch
     // wake us when the next recording appears.
@@ -326,6 +357,7 @@ export function createRecordingSource(options: RecordingSourceOptions): Recordin
 
     seen.clear();
     pending.clear();
+    givenUp.clear();
     // Everything already on disk is history; only newer ids can be new speech.
     highWater = highWaterMark(dir);
     running = true;
@@ -370,6 +402,7 @@ export function createRecordingSource(options: RecordingSourceOptions): Recordin
     currentPollMs = 0;
 
     pending.clear();
+    givenUp.clear();
     log("info", "stopped");
   }
 

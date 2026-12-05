@@ -333,6 +333,102 @@ test("idle poll finds a recording that fs.watch did not report", async () => {
   }
 });
 
+test("a folder that disappears and then reappears with valid metadata is delivered once", async () => {
+  const { module, cleanup } = await loadRecordingSource();
+  const rec = await makeRecordingsDir();
+  const delivered = [];
+  const logs = [];
+  const id = "1793612971";
+
+  try {
+    const source = module.createRecordingSource({
+      dir: rec.dir,
+      maxChars: () => 8000,
+      onText: (text) => delivered.push(text),
+      // A long budget keeps the reappeared meta.json fresh.
+      freshMs: 60_000,
+      log: (level, message) => logs.push(`${level}:${message}`),
+    });
+    source.start();
+
+    const folder = await rec.addEmptyRecording(id);
+    source.consider(id);
+    await rm(folder, { recursive: true, force: true });
+    // Polling sees the vanished folder and gives it up as "folder gone".
+    source.poll();
+    assert.ok(
+      logs.some((line) => line.startsWith(`debug:give up on recording ${id} (folder gone)`)),
+      `expected a folder-gone give-up, got ${JSON.stringify(logs)}`,
+    );
+    assert.deepEqual(delivered, []);
+
+    // Superwhisper recreates the folder for the same id after a retry; the
+    // give-up must not have poisoned the id. Poll only - no consider(), so the
+    // idle listing alone has to find it.
+    await rec.addRecording(id, { result: "retried after a cancel" });
+    source.poll();
+
+    assert.deepEqual(delivered, ["retried after a cancel"]);
+
+    // Neither a late watch event nor another listing may deliver it twice.
+    source.consider(id);
+    source.poll();
+    assert.deepEqual(delivered, ["retried after a cancel"]);
+    source.stop();
+  } finally {
+    await rec.cleanup();
+    await cleanup();
+  }
+});
+
+test("a give-up followed by a brand-new folder in the same instant is discovered without waiting for an idle tick", async () => {
+  const { module, cleanup } = await loadRecordingSource();
+  const rec = await makeRecordingsDir();
+  const delivered = [];
+  const logs = [];
+
+  try {
+    const source = module.createRecordingSource({
+      dir: rec.dir,
+      maxChars: () => 8000,
+      onText: (text) => delivered.push(text),
+      // A 60 s idle cadence: only the same-tick listing can find the new folder
+      // before this test finishes.
+      pollMs: 60_000,
+      hotPollMs: 25,
+      log: (level, message) => logs.push(`${level}:${message}`),
+    });
+    source.start();
+
+    // fs.watch announces a cancelled recording: the folder is announced, then
+    // removed before its meta.json ever lands, which drives the hot cadence.
+    const cancelled = await rec.addEmptyRecording("1793612972");
+    source.consider("1793612972");
+    await rm(cancelled, { recursive: true, force: true });
+
+    // A second dictation lands in the same instant. fs.watch coalesced or
+    // dropped its event, so only a listing can find it.
+    await rec.addRecording("1793612973", { result: "second dictation" });
+
+    // One poll pass: the give-up empties pending, and the same tick lists.
+    source.poll();
+
+    assert.ok(
+      logs.some((line) => line.startsWith("debug:give up on recording 1793612972 (folder gone)")),
+      `expected a folder-gone give-up, got ${JSON.stringify(logs)}`,
+    );
+    assert.deepEqual(
+      delivered,
+      ["second dictation"],
+      "the new folder must be found in the give-up tick, not 60s later",
+    );
+    source.stop();
+  } finally {
+    await rec.cleanup();
+    await cleanup();
+  }
+});
+
 test("a numeric file present at startup does not block polling for new recordings", async () => {
   const { module, cleanup } = await loadRecordingSource();
   const rec = await makeRecordingsDir();
