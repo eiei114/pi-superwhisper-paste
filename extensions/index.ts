@@ -12,7 +12,7 @@ import {
 import type { RecordingSource } from "./recording-source.ts";
 
 const execFileAsync = promisify(execFile);
-const EXTENSION_VERSION = "0.2.5";
+const EXTENSION_VERSION = "0.2.6";
 
 const STATUS_KEY = "superwhisper-paste";
 /** Paste summary shown while clipboard reads keep failing. */
