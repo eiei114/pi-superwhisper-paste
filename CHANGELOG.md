@@ -4,6 +4,14 @@ All notable changes to this project will be documented in this file.
 
 This project follows semantic versioning.
 
+## [0.2.6] - 2026-12-05
+
+### Fixed
+
+- Resume the recording listing in the tick that drops a stale folder. When a pending recording is given up, that same poll pass now returns to the idle cadence and lists the recordings folder, so a second dictation captured in the same 2.5 s window is delivered immediately instead of waiting for the next idle poll.
+- Let a given-up recording be delivered after a retry. A recording dropped because its folder vanished or its `meta.json` never produced text is no longer marked as handled: the same id is re-considered once its `meta.json` changes, so a retry that completes is pasted exactly once. A leftover folder that never changes is still not re-read on every idle poll, and the debug log keeps `folder gone` and `no result` distinguishable.
+- Nothing changes for the delivery contract: one paste per recording, no duplicates, transcriptions at or below the start-time high-water mark stay ignored, and a half-written `meta.json` still retries on the hot cadence. `DEFAULT_FRESH_MS`, `DEFAULT_POLL_MS`, `DEFAULT_HOT_POLL_MS` and the focus gating are untouched.
+
 ## [0.2.5] - 2026-12-04
 
 ### Fixed

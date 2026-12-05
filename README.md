@@ -64,7 +64,7 @@ pi install npm:pi-superwhisper-paste
 Pin a specific version when you want reproducible installs:
 
 ```bash
-pi install npm:pi-superwhisper-paste@0.2.5
+pi install npm:pi-superwhisper-paste@0.2.6
 ```
 
 Install into the current project instead of your user Pi settings:
