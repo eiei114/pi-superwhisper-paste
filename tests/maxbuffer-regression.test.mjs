@@ -726,7 +726,12 @@ async function withClipboardBoundaryRead({ maxChars, responses, body }) {
       "a clipboard read must not abort Pi session startup",
     );
     sessionStarted = true;
-    await body({ harness, reads, readOptions });
+    await body({
+      harness,
+      reads,
+      readOptions,
+      clipboardReadMaxBuffer: imported.module.clipboardReadMaxBuffer,
+    });
   } finally {
     try {
       if (sessionStarted) await harness.handler("session_shutdown")();
@@ -793,7 +798,7 @@ test("regression: the clipboard default limit stays 8000 code units without PI_S
   await withClipboardBoundaryRead({
     maxChars: undefined,
     responses: ["startup baseline", "startup baseline", long],
-    body: async ({ harness, readOptions }) => {
+    body: async ({ harness, readOptions, clipboardReadMaxBuffer }) => {
       await waitFor(() => harness.pasted.length === 1, "expected the clipboard text to be pasted");
       assert.deepEqual(harness.pasted, ["a".repeat(7999)]);
       assert.equal(harness.pasted[0].length, 7999, "the straddling pair is dropped whole");
@@ -802,7 +807,7 @@ test("regression: the clipboard default limit stays 8000 code units without PI_S
       const sizes = readOptions.map((options) => options?.maxBuffer);
       assert.ok(sizes.length > 0, "expected at least one clipboard read");
       assert.ok(
-        sizes.every((size) => size === 8000 * 4 + 1024),
+        sizes.every((size) => size === clipboardReadMaxBuffer(8000)),
         `maxBuffer must stay sized from the 8000 default: ${JSON.stringify(sizes)}`,
       );
     },
@@ -813,15 +818,97 @@ test("regression: PI_SUPERWHISPER_PASTE_MAX_CHARS still sizes maxBuffer from the
   await withClipboardBoundaryRead({
     maxChars: "4096",
     responses: ["startup baseline", "startup baseline", "dictated after the configured limit"],
-    body: async ({ harness, readOptions }) => {
+    body: async ({ harness, readOptions, clipboardReadMaxBuffer }) => {
       await waitFor(() => harness.pasted.length === 1, "expected the clipboard text to be pasted");
       assert.deepEqual(harness.pasted, ["dictated after the configured limit"]);
 
       const sizes = readOptions.map((options) => options?.maxBuffer);
       assert.ok(sizes.length > 0, "expected at least one clipboard read");
       assert.ok(
-        sizes.every((size) => size === 4096 * 4 + 1024),
+        sizes.every((size) => size === clipboardReadMaxBuffer(4096)),
         `maxBuffer must be sized from the configured limit: ${JSON.stringify(sizes)}`,
+      );
+    },
+  });
+});
+
+/**
+ * The probe writes `ConvertTo-Json -Compress` output, so a control character
+ * costs six bytes (`\u0000`) rather than the four a UTF-16 unit takes in memory.
+ * Sizing the read buffer from the raw text made a control-character-heavy
+ * clipboard overflow `maxBuffer`, and every poll then reported
+ * `clipboard read failed`. These cases need no `powershell.exe`, so they run on
+ * the Ubuntu CI job.
+ */
+test("regression: the clipboard read buffer covers the escaped worst case", async () => {
+  const imported = await importExtensionFromTypeScript();
+  try {
+    const { clipboardReadMaxBuffer } = imported.module;
+    assert.equal(
+      typeof clipboardReadMaxBuffer,
+      "function",
+      "expected an exported clipboardReadMaxBuffer helper",
+    );
+
+    /** The JSON payload a probe holding `limit` control characters would emit. */
+    const escapedPayload = (limit) =>
+      JSON.stringify({
+        text: "\u0000".repeat(limit),
+        ownerProcessName: "Superwhisper",
+        ownerProcessPath: `C:\\Program Files\\Superwhisper\\${"a".repeat(512)}\\Superwhisper.exe`,
+      });
+
+    for (const limit of [8000, 16]) {
+      const payload = escapedPayload(limit);
+      const bytes = Buffer.byteLength(payload, "utf8");
+      const buffer = clipboardReadMaxBuffer(limit);
+      assert.ok(
+        bytes <= buffer,
+        `limit ${limit}: a ${bytes}-byte payload must fit the ${buffer}-byte read buffer`,
+      );
+    }
+
+    // The default case must beat the old `limit * 4 + 1024` bound, which is
+    // exactly the sizing that overflowed.
+    const defaultPayload = Buffer.byteLength(escapedPayload(8000), "utf8");
+    assert.ok(
+      defaultPayload > 8000 * 4 + 1024,
+      `the regression payload must exceed the old bound: ${defaultPayload} bytes`,
+    );
+
+    assert.ok(
+      clipboardReadMaxBuffer(16) < clipboardReadMaxBuffer(8000),
+      "the buffer must follow the configured limit instead of a fixed ceiling",
+    );
+  } finally {
+    await imported.cleanup();
+  }
+});
+
+test("regression: a control-character clipboard at the limit fits the buffer the bridge passes", async () => {
+  // The real probe emits `limit` control characters as `limit * 6` bytes of
+  // `\u0000`, which the old `limit * 4 + 1024` buffer could not hold.
+  const text = "\u0000".repeat(8000);
+  await withClipboardBoundaryRead({
+    maxChars: undefined,
+    responses: ["startup baseline", "startup baseline", text],
+    body: async ({ harness, readOptions, clipboardReadMaxBuffer }) => {
+      await waitFor(
+        () => harness.pasted.length === 1,
+        "expected the control-character clipboard to be pasted",
+      );
+      assert.deepEqual(harness.pasted, [text]);
+
+      const payloadBytes = Buffer.byteLength(clipboardResult(text), "utf8");
+      const sizes = readOptions.map((options) => options?.maxBuffer);
+      assert.ok(sizes.length > 0, "expected at least one clipboard read");
+      assert.ok(
+        sizes.every((size) => size >= payloadBytes),
+        `every read buffer must hold the escaped payload: ${JSON.stringify({ sizes, payloadBytes })}`,
+      );
+      assert.ok(
+        sizes.every((size) => size === clipboardReadMaxBuffer(8000)),
+        `maxBuffer must be the escaped bound for the default limit: ${JSON.stringify(sizes)}`,
       );
     },
   });
