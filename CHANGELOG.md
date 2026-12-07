@@ -4,6 +4,14 @@ All notable changes to this project will be documented in this file.
 
 This project follows semantic versioning.
 
+## [0.2.7] - 2026-12-07
+
+### Fixed
+
+- Size the clipboard read buffer for the JSON the probe actually writes, not for the raw text. `readClipboardSnapshot` bounded PowerShell stdout with `limit * 4 + 1024` bytes, but the child writes `ConvertTo-Json -Compress` output, where a control character costs six bytes as `\u0000` and `"` or `\` costs two. A clipboard holding about 5500 control characters (a pasted log, or a corrupted clipboard) reached ~33 KB, `execFileAsync` rejected with `ENOBUFS`, and the poll reported every read as `clipboard read failed` even though the clipboard and PowerShell were fine.
+- The buffer now comes from `clipboardReadMaxBuffer(limit)`: six bytes per code unit plus a fixed allowance for `ownerProcessName`, `ownerProcessPath` and the wrapper keys. The bound still follows the configured `PI_SUPERWHISPER_PASTE_MAX_CHARS` instead of becoming a fixed ceiling, and a genuinely oversized or failed read still yields no snapshot rather than throwing.
+- The script-side truncation at `limit` and the JavaScript `truncateClipboardText` code-point rule are unchanged.
+
 ## [0.2.6] - 2026-12-05
 
 ### Fixed

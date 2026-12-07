@@ -12,7 +12,7 @@ import {
 import type { RecordingSource } from "./recording-source.ts";
 
 const execFileAsync = promisify(execFile);
-const EXTENSION_VERSION = "0.2.6";
+const EXTENSION_VERSION = "0.2.7";
 
 const STATUS_KEY = "superwhisper-paste";
 /** Paste summary shown while clipboard reads keep failing. */
@@ -594,6 +594,41 @@ function stopRecordingSource(): void {
   state.recordingGeneration = undefined;
 }
 
+/**
+ * Bytes one clipboard code unit can cost after `ConvertTo-Json -Compress`
+ * escaping. A control character is written as `\u0000`, six ASCII bytes, which
+ * is more than the four bytes a UTF-16 unit takes in memory.
+ */
+const JSON_ESCAPED_CODE_UNIT_BYTES = 6;
+/**
+ * Code units budgeted for `ownerProcessName` and `ownerProcessPath` before
+ * escaping. A real Windows process path is far shorter, so this leaves room for
+ * a deep install path while keeping the buffer bounded.
+ */
+const CLIPBOARD_OWNER_FIELD_MAX_CHARS = 1024;
+/** Bytes for the wrapper keys and JSON punctuation around the payload. */
+const CLIPBOARD_PAYLOAD_KEYS_BYTES = 128;
+/** Fixed allowance for the escaped owner fields plus the wrapper keys. */
+const CLIPBOARD_READ_METADATA_BYTES =
+  2 * CLIPBOARD_OWNER_FIELD_MAX_CHARS * JSON_ESCAPED_CODE_UNIT_BYTES +
+  CLIPBOARD_PAYLOAD_KEYS_BYTES;
+
+/**
+ * Worst-case byte size of the clipboard probe's JSON stdout for `limit` chars.
+ *
+ * The probe writes `ConvertTo-Json -Compress` output, so sizing the read buffer
+ * from the raw text (`limit * 4`) undercounts the payload: a control character
+ * costs six bytes as `\u0000`, and `"` or `\` costs two. A clipboard holding
+ * control characters overflowed `maxBuffer`, `execFileAsync` rejected with
+ * `ENOBUFS`, and the poll reported every read as `clipboard read failed` even
+ * though the clipboard and PowerShell were fine. The bound stays tied to the
+ * configured limit instead of becoming an unbounded ceiling.
+ */
+export function clipboardReadMaxBuffer(limit: number): number {
+  const chars = Number.isFinite(limit) ? Math.max(0, Math.floor(limit)) : 0;
+  return chars * JSON_ESCAPED_CODE_UNIT_BYTES + CLIPBOARD_READ_METADATA_BYTES;
+}
+
 /** Returns a cached PowerShell clipboard script for the current char limit. */
 function clipboardPowerShellCommand(limit: number): string {
   if (cachedClipboardScript?.limit === limit) return cachedClipboardScript.script;
@@ -678,7 +713,7 @@ async function readClipboardSnapshot(): Promise<ClipboardSnapshot | undefined> {
       ["-NoProfile", "-Command", clipboardPowerShellCommand(limit)],
       {
         encoding: "utf8",
-        maxBuffer: limit * 4 + 1024,
+        maxBuffer: clipboardReadMaxBuffer(limit),
         timeout: 2500,
         windowsHide: true,
       },
