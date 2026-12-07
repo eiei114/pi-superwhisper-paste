@@ -44,11 +44,11 @@ otherwise `clipboard`). An unset, empty or unrecognised value resolves to `clipb
 blank setting never enables the recordings folder by accident.
 
 **`clipboard`** — the original behaviour. Polls the Windows clipboard and pastes new text
-whose owner is not a terminal process. This path needs `powershell.exe`: startup probes it
+whose owner is not a terminal process. This source needs `powershell.exe`: startup probes it
 once, and on a host without it (macOS, Linux, or a Windows image with no `powershell.exe` on
-`PATH`) the bridge reports `clipboard needs Windows PowerShell` once and starts no polling,
-instead of showing a permanent `clipboard read failed` line. `PI_SUPERWHISPER_PASTE_DEBUG=1`
-emits the failed probe through `process.emitWarning`.
+`PATH`) the clipboard source reports `clipboard needs Windows PowerShell` once and starts no
+polling, instead of showing a permanent `clipboard read failed` line.
+`PI_SUPERWHISPER_PASTE_DEBUG=1` emits the failed probe through `process.emitWarning`.
 
 **`recording`** — reads the files Superwhisper writes itself, at
 `%LOCALAPPDATA%\com.superwhisper.app\recordings\<id>\meta.json`. Use it when Superwhisper's
