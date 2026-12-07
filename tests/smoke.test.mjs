@@ -53,6 +53,54 @@ test("README pinned install example matches package.json", () => {
   }
 });
 
+test("README status line matches the shipped clipboard-requirement text", () => {
+  const summaryMatch = extensionSource.match(/const NEEDS_POWERSHELL_SUMMARY = "([^"]+)";/);
+  assert.ok(summaryMatch, "NEEDS_POWERSHELL_SUMMARY must be declared in extensions/index.ts");
+  const summary = summaryMatch[1];
+
+  // `statusText()` emits `SW paste v${EXTENSION_VERSION}: ${NEEDS_POWERSHELL_SUMMARY}`.
+  const documented = `SW paste v<version>: ${summary}`;
+  assert.ok(
+    readme.includes(documented),
+    `README must document the version-prefixed status line it ships as \`${documented}\``,
+  );
+  assert.ok(
+    readme.includes(`SW paste v${packageJson.version}: ${summary}`),
+    "README must show the current release as an example of that status line",
+  );
+  assert.doesNotMatch(
+    readme,
+    /`SW paste: clipboard needs Windows PowerShell`/,
+    "README must not quote the status line without its version prefix",
+  );
+});
+
+test("README scopes the PowerShell requirement to the clipboard source", () => {
+  assert.doesNotMatch(
+    readme,
+    /Default-on[^\n]*on Windows/i,
+    "the bridge is default-on on every host, so the default-on claim must not be Windows-gated",
+  );
+  assert.match(
+    readme,
+    /The `clipboard` source reads the clipboard through `powershell\.exe`/,
+    "the requirement paragraph must name the clipboard source as the gated one",
+  );
+  assert.match(
+    readme,
+    /`recording` source[^.]*needs no `powershell\.exe`/,
+    "the requirement paragraph must say the recording source is not gated",
+  );
+  assert.match(
+    readme,
+    /clipboard source starts no polling/,
+    "the probe must be described as skipping clipboard polling, not the whole bridge",
+  );
+  // docs/examples.md already words the same gate; keep the two consistent.
+  assert.match(examplesDoc, /This source needs `powershell\.exe`/);
+  assert.match(examplesDoc, /needs neither the clipboard nor\s+`powershell\.exe`/);
+});
+
 test("CHANGELOG documents the current package version in a release section", () => {
   const escapedVersion = packageJson.version.replace(/\./g, "\\.");
   assert.match(

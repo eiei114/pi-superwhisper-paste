@@ -4,6 +4,15 @@ All notable changes to this project will be documented in this file.
 
 This project follows semantic versioning.
 
+## [0.2.8] - 2026-12-07
+
+### Fixed
+
+- Quote the status line the clipboard requirement actually shows. The README listed `SW paste: clipboard needs Windows PowerShell`, but `statusText()` emits `SW paste v${EXTENSION_VERSION}: clipboard needs Windows PowerShell`; it now documents the version-prefixed shape (`SW paste v<version>: clipboard needs Windows PowerShell`) with the current release as an example.
+- Stop calling the bridge Windows-gated by default. It has been default-on on every host since the default-on change: `defaultMode()` resolves `PI_SUPERWHISPER_PASTE` with `on` as the default, and a host without `powershell.exe` starts no clipboard polling and reports the requirement instead of pasting nothing silently. The Features line no longer adds "on Windows".
+- Scope the PowerShell requirement paragraph to the `clipboard` source. `startPolling` skips the capability probe for the `recording` source, so the README no longer implies the whole bridge is blocked on a host without PowerShell; the paragraph now matches `docs/examples.md`, which already gated only the clipboard path.
+- No behaviour change: this release corrects documentation that had drifted from the shipped code. `README.md` carries the corrected wording.
+
 ## [0.2.7] - 2026-12-07
 
 ### Fixed
