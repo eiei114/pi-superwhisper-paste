@@ -20,6 +20,8 @@ pi -e .
 Before opening a PR:
 
 - Run `npm run ci`
+- Keep `package-lock.json` at LF line endings, like every other file under
+  `.editorconfig`; regenerate it with npm instead of hand-editing it
 - Update docs when behavior changes
 - Update `CHANGELOG.md` for user-facing changes
 - Keep package contents small and intentional
