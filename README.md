@@ -35,7 +35,7 @@ The official Superwhisper Pi package (`@superwhisper/pi`) targets the deeplink/m
 
 ### Windows PowerShell requirement
 
-The `clipboard` source reads the clipboard through `powershell.exe`. Startup probes for it once, so on macOS, Linux, or a Windows image without `powershell.exe` on `PATH` the clipboard source starts no polling and says so instead of polling a read that can never succeed: the status line reads `SW paste v<version>: clipboard needs Windows PowerShell` (for example `SW paste v0.2.8: clipboard needs Windows PowerShell`), one warning names the requirement, and `/sw-paste:on` repeats that warning rather than silently doing nothing. That probe gates the clipboard source only. The `recording` source reads Superwhisper's own files, needs no `powershell.exe`, and therefore still starts on any platform, so `PI_SUPERWHISPER_PASTE_SOURCE=recording` stays available on every host.
+The `clipboard` source reads the clipboard through `powershell.exe`. Startup probes for it once, so on macOS, Linux, or a Windows image without `powershell.exe` on `PATH` the clipboard source starts no polling and says so instead of polling a read that can never succeed: the status line reads `SW paste v<version>: clipboard needs Windows PowerShell` (for example `SW paste v0.2.9: clipboard needs Windows PowerShell`), one warning names the requirement, and `/sw-paste:on` repeats that warning rather than silently doing nothing. That probe gates the clipboard source only. The `recording` source reads Superwhisper's own files, needs no `powershell.exe`, and therefore still starts on any platform, so `PI_SUPERWHISPER_PASTE_SOURCE=recording` stays available on every host.
 
 ## When the clipboard path is not enough
 
@@ -64,7 +64,7 @@ pi install npm:pi-superwhisper-paste
 Pin a specific version when you want reproducible installs:
 
 ```bash
-pi install npm:pi-superwhisper-paste@0.2.8
+pi install npm:pi-superwhisper-paste@0.2.9
 ```
 
 Install into the current project instead of your user Pi settings:
