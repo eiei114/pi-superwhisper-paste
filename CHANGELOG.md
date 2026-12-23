@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file.
 
 This project follows semantic versioning.
 
+## [0.2.9] - 2026-12-23
+
+### Changed
+
+- Bump the Pi SDK dev dependencies (`@earendil-works/pi-agent-core`, `pi-ai`, `pi-coding-agent`, `pi-tui`) from 1.7.0 to 1.8.0 with the merged Dependabot group update (#99), and align `EXTENSION_VERSION`, the README pinned install example and the README status-line example with the release version.
+
 ## [0.2.8] - 2026-12-07
 
 ### Fixed
