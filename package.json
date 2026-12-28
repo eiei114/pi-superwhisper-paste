@@ -1,6 +1,6 @@
 {
   "name": "pi-superwhisper-paste",
-  "version": "0.2.9",
+  "version": "0.2.10",
   "description": "Superwhisper bridge for Pi on Windows: clipboard and recording-file sources.",
   "type": "module",
   "license": "MIT",
